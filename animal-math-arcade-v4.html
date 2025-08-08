@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>Animal Math Arcade</title>
+    <style>
+      html,body{margin:0;padding:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+      button{cursor:pointer}
+    </style>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="text/babel">
+      const {useEffect,useMemo,useRef,useState} = React;
+
+      const PLAYERS=["Kavya","Pramit","Guest"];
+      const MASCOTS=[{emoji:"🦊",name:"Foxy"},{emoji:"🦁",name:"Leo"},{emoji:"🐼",name:"Panda"},{emoji:"🐯",name:"Tiger"},{emoji:"🐵",name:"Momo"},{emoji:"🦜",name:"Parrot"}];
+      const ri=(a,b)=>Math.floor(Math.random()*(b-a+1))+a;
+      const sh=a=>[...a].sort(()=>Math.random()-.5);
+
+      const DEFAULTS={operations:{"+":true,"-":true,"×":true,"÷":true},maxNumber:12,useTimer:true,secondsPerQuestion:20,focusTable:"All",mode:"Timed",questionsPerSession:10};
+
+      function makeQ(s){
+        const ops=Object.entries(s.operations).filter(([,v])=>v).map(([k])=>k);
+        const op=ops.length?ops[ri(0,ops.length-1)]:"+";
+        let a=0,b=0,ans=0;
+        if(op==="×"){ if(s.focusTable!=="All"){const base=parseInt(s.focusTable,10);a=base;b=ri(1,s.maxNumber);} else {a=ri(1,s.maxNumber);b=ri(1,s.maxNumber);} ans=a*b; }
+        else if(op==="÷"){ const d=ri(1,s.maxNumber),q=ri(1,s.maxNumber);a=d*q;b=d;ans=q; }
+        else if(op==="+"){ a=ri(0,s.maxNumber);b=ri(0,s.maxNumber);ans=a+b; }
+        else { a=ri(0,s.maxNumber);b=ri(0,a);ans=a-b; }
+        const opts=new Set([ans]);
+        while(opts.size<4){ const d=ri(1,Math.max(2,Math.ceil(s.maxNumber/3))); const sign=Math.random()<.5?-1:1; let x=ans+sign*d; if(x<0)x=ans+d; opts.add(x); }
+        return {a,b,op,answer:ans,choices:sh([...opts])};
+      }
+
+      const KEY=p=>"math_arcade_v4_"+p;
+      const load=p=>{ try{return JSON.parse(localStorage.getItem(KEY(p))||"[]");}catch{return[]}};
+      const save=(p,d)=>{ try{localStorage.setItem(KEY(p),JSON.stringify(d));}catch{} };
+
+      const qDiff=q=>{ const big=Math.max(q.a,q.b); if(q.op==="×"||q.op==="÷")return 2.5+(big/12); if(q.op==="+")return 1+(big/24); return 1.5+(big/24); };
+      const FAST=d=>d>=3?7:d>=2?5:3;
+
+      const stats=arr=>{
+        const total=arr.length,correct=arr.filter(p=>p.correct).length,accuracy=total?Math.round((correct/total)*100):0;
+        const byOp={"+":{total:0,correct:0},"-":{total:0,correct:0},"×":{total:0,correct:0},"÷":{total:0,correct:0}};
+        let cur=0,best=0;const times=[];
+        arr.forEach(e=>{byOp[e.op].total++;if(e.correct){byOp[e.op].correct++;cur++;best=Math.max(best,cur)}else cur=0;if(e.timeTakenSec)times.push(e.timeTakenSec)});
+        const avgTime=times.length?times.reduce((a,b)=>a+b,0)/times.length:0;
+        return{total,correct,accuracy,byOp,bestStreak:best,avgTime};
+      };
+
+      function Donut({percent,label}){
+        const p=Math.max(0,Math.min(100,percent||0)),r=28,c=2*Math.PI*r,off=c*(1-p/100);
+        return(<svg width={140} height={140} viewBox="0 0 80 80" role="img" aria-label={label}>
+          <circle cx="40" cy="40" r={r} fill="none" stroke="#eee" strokeWidth={8}/>
+          <circle cx="40" cy="40" r={r} fill="none" stroke="#34d399" strokeWidth={8} strokeDasharray={c} strokeDashoffset={off} strokeLinecap="round" transform="rotate(-90 40 40)"/>
+          <text x="40" y="40" textAnchor="middle" dominantBaseline="central" fontSize="14" fontWeight="700">{String(p)+"%"}</text>
+        </svg>);
+      }
+      function Bars({data}){
+        return(<div>{data.map(d=>{const w=Math.max(0,Math.min(100,Math.round(d.v)));
+          return(<div key={d.k} style={{display:"grid",gridTemplateColumns:"30px 1fr 40px",gap:6,alignItems:"center",marginBottom:6}}>
+            <div style={{textAlign:"right",opacity:.7}}>{d.k}</div>
+            <div style={{height:10,background:"#eee",borderRadius:6,overflow:"hidden"}}>
+              <div style={{width:(w+"%"),height:"100%",background:"#60a5fa"}}/>
+            </div>
+            <div style={{fontWeight:700}}>{w}%</div>
+          </div>);
+        })}</div>);
+      }
+      function Stat({label,value}){return(<div style={{textAlign:"center"}}><div style={{fontSize:12,opacity:.7}}>{label}</div><div style={{fontSize:22,fontWeight:800}}>{value}</div></div>)}
+
+      function App(){
+        const [player,setPlayer]=useState(null);
+        const [S,setS]=useState(DEFAULTS);
+        const [Q,setQ]=useState(()=>makeQ(DEFAULTS));
+        const [score,setScore]=useState(0),[streak,setStreak]=useState(0),[lives,setLives]=useState(3);
+        const [msg,setMsg]=useState(null),[run,setRun]=useState(true),[left,setLeft]=useState(DEFAULTS.secondsPerQuestion),[view,setView]=useState("Start");
+        const [m]=useState(()=>MASCOTS[ri(0,MASCOTS.length-1)]);
+        const [prog,setProg]=useState([]);
+        const [sess,setSess]=useState([]);
+        const timer=useRef(null),ticking=useRef(false),t0=useRef(null),asked=useRef(0),livesRef=useRef(3);
+
+        useEffect(()=>{const q1=makeQ(DEFAULTS);console.assert(q1.choices.length===4&&new Set(q1.choices).size===4&&q1.choices.includes(q1.answer));},[]);
+        useEffect(()=>{if(player)setProg(load(player));},[player]);
+        useEffect(()=>{livesRef.current=lives;},[lives]);
+
+        useEffect(()=>{
+          if(!S.useTimer||!run||view!=="Play")return;
+          setLeft(S.secondsPerQuestion);t0.current=Date.now();ticking.current=false;
+          if(timer.current)clearInterval(timer.current);
+          timer.current=window.setInterval(()=>{
+            setLeft(t=>{
+              if(t<=1){
+                if(timer.current)clearInterval(timer.current);
+                if(!ticking.current){ticking.current=true;answer(null);}
+                return S.secondsPerQuestion;
+              }
+              return t-1;
+            });
+          },1000);
+          return()=>{if(timer.current)clearInterval(timer.current)};
+        },[Q,S.useTimer,S.secondsPerQuestion,run,view]);
+
+        const pill=on=>({padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:on?"#2563eb":"#fff",color:on?"#fff":"#111"});
+        const next=()=>{setQ(makeQ(S));if(S.useTimer)t0.current=Date.now();ticking.current=false};
+        const start=p=>{setPlayer(p);setScore(0);setStreak(0);setLives(3);setMsg(null);setSess([]);asked.current=0;setView("Intro")};
+        const begin=()=>{setView("Play");next()};
+        const reset=()=>{setScore(0);setStreak(0);setLives(3);setMsg(null);setSess([]);asked.current=0;setView("Play");next()};
+
+        const record=ok=>{
+          if(!player)return;
+          const now=Date.now(),s=t0.current,dt=s?Math.max(0,(now-s)/1000):0;
+          const e={ts:now,player,op:Q.op,correct:ok,timeTakenSec:dt,a:Q.a,b:Q.b,diff:qDiff(Q)};
+          setSess(arr=>[...arr,e]);
+          setProg(p=>{const u=[...p,e];save(player,u);return u});
+        };
+
+        function answer(choice){
+          if(!run||view!=="Play")return;
+          const ok=choice===Q.answer;record(!!ok);asked.current+=1;
+          if(ok){const ns=streak+1;const bonus=ns%3===0?5:0;setScore(s=>s+10+bonus);setStreak(ns);setMsg("Nice! ✅")}
+          else{setScore(s=>Math.max(0,s-2));setStreak(0);if(S.mode==="Practice")setLives(l=>Math.max(0,l-1));setMsg("Oops — next! ❌")}
+          window.setTimeout(()=>{
+            setMsg(null);
+            const done=asked.current>=S.questionsPerSession||(S.mode==="Practice"&&livesRef.current===0);
+            if(done)setView("Summary");else next();
+          },400);
+        }
+
+        const Mx=useMemo(()=>{
+          const m=stats(prog);
+          const day=ts=>new Date(new Date(ts).toDateString()).getTime();
+          const dm=new Map();
+          prog.forEach(e=>{const k=day(e.ts);if(!dm.has(k))dm.set(k,{total:0,correct:0});const d=dm.get(k);d.total++;if(e.correct)d.correct++});
+          const days=[...dm.entries()].sort((a,b)=>a[0]-b[0]).slice(-14).map(([k,v])=>({date:new Date(k).toLocaleDateString(),accuracy:Math.round((v.correct/v.total)*100),total:v.total}));
+          return {...m,days};
+        },[prog]);
+
+        const roundMx=useMemo(()=>stats(sess),[sess]);
+
+        const exportData=()=>{
+          const payload={}; PLAYERS.forEach(p=>{payload[p]=load(p)});
+          const blob=new Blob([JSON.stringify(payload)],{type:"application/json"});
+          const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download="math-arcade-data.json"; a.click(); setTimeout(()=>URL.revokeObjectURL(url),0);
+        };
+        const importData=e=>{
+          const file=e.target.files&&e.target.files[0]; if(!file)return;
+          const fr=new FileReader(); fr.onload=()=>{ try{ const obj=JSON.parse(String(fr.result)||"{}"); PLAYERS.forEach(p=>{ if(Array.isArray(obj[p])) localStorage.setItem(KEY(p),JSON.stringify(obj[p])) }); if(player)setProg(load(player)); alert("Data imported"); }catch{ alert("Invalid file") } }; fr.readAsText(file); e.target.value="";
+        };
+
+        const patternTips=useMemo(()=>{
+          const recent=prog.slice(-Math.min(200,prog.length));
+          const miss12=recent.filter(e=>e.op==="×"&&!e.correct&&(e.a===12||e.b===12)).length;
+          const missDiv6=recent.filter(e=>e.op==="÷"&&!e.correct&&e.b===6).length;
+          const missDiv9=recent.filter(e=>e.op==="÷"&&!e.correct&&e.b===9).length;
+          const missBorrow=recent.filter(e=>e.op==="-"&&!e.correct&&(e.a%10)<(e.b%10)).length;
+          const out=[]; if(miss12)out.push("×12 shows slips — practise 3×4 groups."); if(missDiv6)out.push("÷6 — recall 3×2."); if(missDiv9)out.push("÷9 — think 3×3."); if(missBorrow)out.push("Subtraction with borrowing — slow down one beat.");
+          return out;
+        },[prog]);
+
+        return(<div style={{minHeight:"100vh",padding:16,background:"linear-gradient(180deg,#ecfccb 0,#e0f2fe 100%)"}}>
+          <style>{`@keyframes float{0%{transform:translateY(0)}50%{transform:translateY(-6px)}100%{transform:translateY(0)}} .float{animation:float 2s ease-in-out infinite}`}</style>
+          <div style={{maxWidth:960,margin:"0 auto"}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+              <div style={{display:"flex",alignItems:"center",gap:8}}><span className="float" style={{fontSize:32,display:"inline-block"}}>{m.emoji}</span><h1 style={{fontSize:28,fontWeight:800,margin:0}}>Animal Math Arcade</h1></div>
+              <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                <select value={player||""} onChange={e=>{const p=e.target.value||null;if(p&&view==="Play"&&confirm("Switch player now? Current round will end.")){setView("Start")} setPlayer(p); if(p) setProg(load(p));}} style={{padding:"6px 8px",borderRadius:9999,border:"1px solid #ddd"}}>
+                  <option value="">Select player</option>
+                  {PLAYERS.map(p=><option key={p} value={p}>{p}</option>)}
+                </select>
+                <button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:view==="Start"?"#2563eb":"#fff",color:view==="Start"?"#fff":"#111"}} onClick={()=>setView("Start")}>Play</button>
+                <button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:view==="Dashboard"?"#2563eb":"#fff",color:view==="Dashboard"?"#fff":"#111"}} onClick={()=>setView("Dashboard")}>Dashboard</button>
+                <button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:view==="Settings"?"#2563eb":"#fff",color:view==="Settings"?"#fff":"#111"}} onClick={()=>setView("Settings")}>Settings</button>
+              </div>
+            </div>
+
+            {view==="Start"&&(<div style={{background:"#fff",border:"1px solid #eee",borderRadius:12,padding:16}}>
+              <div style={{fontWeight:800,marginBottom:8}}>Who's playing?</div>
+              <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>{PLAYERS.map(p=>(<button key={p} style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:player===p?"#2563eb":"#fff",color:player===p?"#fff":"#111"}} onClick={()=>{setPlayer(p);setProg(load(p));}}>{p}</button>))}</div>
+              <div style={{marginTop:12}}><button disabled={!player} style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:player?"#2563eb":"#fff",color:player?"#fff":"#111"}} onClick={()=>player&&start(player)}>Start</button></div>
+            </div>)}
+
+            {view==="Intro"&&(<div style={{background:"#fff",border:"1px solid #eee",borderRadius:12,padding:16,marginTop:12,textAlign:"center"}}>
+              <div className="float" style={{fontSize:56}}>{m.emoji}</div>
+              <div style={{fontWeight:800,fontSize:22,marginTop:6}}>{m.name}</div>
+              <div style={{marginTop:6}}>Hi! I'm your math buddy. Let's train your brain to be a <strong>mental-math master</strong> — quick, calm, and sharp. Short rounds, zero stress, lots of wins.</div>
+              <button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:"#2563eb",color:"#fff",marginTop:12}} onClick={()=>{setView("Play");next();}}>Let's go!</button>
+            </div>)}
+
+            <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:8,background:"#fff",border:"1px solid #eee",borderRadius:12,padding:12,marginTop:12}}>
+              {[{label:"Player",value:player??"—"},{label:"Score",value:score},{label:"Streak",value:`${streak}🔥`},{label:"Q left",value:Math.max(0,S.questionsPerSession-asked.current)},{label:"Time",value:S.useTimer?`${left}s`:"∞"}].map((it,i)=>(
+                <div key={i} style={{textAlign:"center"}}><div style={{fontSize:12,opacity:.7}}>{it.label}</div><div style={{fontSize:22,fontWeight:700}}>{it.value}</div></div>
+              ))}
+            </div>
+
+            {view==="Play"&&(<div style={{background:"#fff",border:"1px solid #eee",borderRadius:12,padding:16,marginTop:12}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                <div style={{opacity:.7}}>Solve this!</div>
+                <div style={{display:"flex",gap:8}}><button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd"}} onClick={()=>setRun(v=>!v)}>{run?"Pause":"Resume"}</button><button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd"}} onClick={reset}>Reset</button></div>
+              </div>
+              <div style={{textAlign:"center",fontSize:44,fontWeight:800,margin:"16px 0"}}>{Q.a} {Q.op} {Q.b} = ?</div>
+              {msg&&<div style={{textAlign:"center",fontWeight:600}}>{msg}</div>}
+              <div style={{display:"grid",gridTemplateColumns:"repeat(2,1fr)",gap:8}}>
+                {Q.choices.map((c,i)=>(<button key={i} style={{padding:"16px 8px",fontSize:22,borderRadius:10,border:"1px solid #ddd",background:"#f8fafc"}} disabled={!run} onClick={()=>answer(c)}>{c}</button>))}
+                <button style={{padding:"8px 8px",borderRadius:10,border:"1px solid #ddd"}} onClick={()=>answer(null)} disabled={!run}>Skip</button>
+              </div>
+            </div>)}
+
+            {view==="Summary"&&(<div style={{background:"#fff",border:"1px solid #eee",borderRadius:12,padding:16,marginTop:12,display:"grid",gap:12}}>
+              <div style={{fontWeight:800,display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:28}}>{m.emoji}</span> Round summary</div>
+              <div style={{display:"grid",gridTemplateColumns:"160px 1fr",gap:12,alignItems:"center"}}>
+                <Donut percent={roundMx.accuracy} label={roundMx.accuracy+"% round"} />
+                <Bars data={[{k:"+",v:roundMx.byOp["+"].total?Math.round(100*roundMx.byOp["+"].correct/roundMx.byOp["+"].total):0},
+                             {k:"-",v:roundMx.byOp["-"].total?Math.round(100*roundMx.byOp["-"].correct/roundMx.byOp["-"].total):0},
+                             {k:"×",v:roundMx.byOp["×"].total?Math.round(100*roundMx.byOp["×"].correct/roundMx.byOp["×"].total):0},
+                             {k:"÷",v:roundMx.byOp["÷"].total?Math.round(100*roundMx.byOp["÷"].correct/roundMx.byOp["÷"].total):0}]} />
+              </div>
+              <div style={{fontWeight:800}}>All-time</div>
+              <div style={{display:"grid",gridTemplateColumns:"160px 1fr",gap:12,alignItems:"center"}}>
+                <Donut percent={Mx.accuracy} label={Mx.accuracy+"% overall"} />
+                <Bars data={[{k:"+",v:Mx.byOp["+"].total?Math.round(100*Mx.byOp["+"].correct/Mx.byOp["+"].total):0},
+                             {k:"-",v:Mx.byOp["-"].total?Math.round(100*Mx.byOp["-"].correct/Mx.byOp["-"].total):0},
+                             {k:"×",v:Mx.byOp["×"].total?Math.round(100*Mx.byOp["×"].correct/Mx.byOp["×"].total):0},
+                             {k:"÷",v:Mx.byOp["÷"].total?Math.round(100*Mx.byOp["÷"].correct/Mx.byOp["÷"].total):0}]} />
+              </div>
+              <div style={{display:"flex",gap:8}}>
+                <button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:"#2563eb",color:"#fff"}} onClick={()=>{setS(s=>({...s,operations:{"+":true,"-":true,"×":true,"÷":true}}));reset()}}>Play again (mixed)</button>
+                <button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd"}} onClick={()=>setView("Dashboard")}>Open dashboard</button>
+              </div>
+            </div>)}
+
+            {view==="Dashboard"&&(<div style={{marginTop:12,display:"grid",gap:12}}>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8,background:"#fff",border:"1px solid #eee",borderRadius:12,padding:12}}>
+                <Stat label="Player" value={player??"—"}/><Stat label="Q answered" value={Mx.total}/><Stat label="Accuracy" value={`${Mx.accuracy}%`}/><Stat label="Avg time/Q" value={Mx.avgTime?`${Mx.avgTime.toFixed(1)}s`:"—"}/>
+              </div>
+              <div style={{background:"#fff",border:"1px solid #eee",borderRadius:12,padding:12}}>
+                <div style={{fontWeight:700,marginBottom:8}}>Accuracy by op</div>
+                {["+","-","×","÷"].map(op=>{const t=Mx.byOp[op].total;const acc=t?Math.round((Mx.byOp[op].correct/t)*100):0;
+                  return(<div key={op} style={{display:"grid",gridTemplateColumns:"60px 1fr 40px",alignItems:"center",gap:8,marginBottom:8}}>
+                    <div style={{textAlign:"right",opacity:.7}}>{op}</div>
+                    <div style={{height:12,background:"#eee",borderRadius:6,overflow:"hidden"}}><div style={{width:(acc+"%"),height:"100%",background:"#34d399"}}/></div>
+                    <div style={{fontWeight:700}}>{acc}%</div>
+                  </div>);
+                })}
+              </div>
+              <div style={{background:"#fff",border:"1px solid #eee",borderRadius:12,padding:12}}>
+                <div style={{fontWeight:700,marginBottom:8}}>Patterns & tips</div>
+                {patternTips.length?(
+                  <ul>{patternTips.map((t,i)=>(<li key={i}>{t}</li>))}</ul>
+                ):(<div style={{opacity:.7}}>No patterns yet — play more rounds!</div>)}
+              </div>
+              <div style={{background:"#fff",border:"1px solid #eee",borderRadius:12,padding:12}}>
+                <div style={{fontWeight:700,marginBottom:8}}>Data</div>
+                <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                  <button onClick={exportData} style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:"#2563eb",color:"#fff"}}>Export data</button>
+                  <label style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",display:"inline-block"}}>
+                    <input type="file" accept="application/json" onChange={importData} style={{display:"none"}}/>
+                    <span>Import data</span>
+                  </label>
+                  <button onClick={()=>{if(player&&confirm("Reset saved progress for this player?")){setProg([]);save(player,[]);}}} style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd"}}>Reset player data</button>
+                </div>
+              </div>
+            </div>)}
+
+            {view==="Settings"&&(<div style={{background:"#fff",border:"1px solid #eee",borderRadius:12,padding:12,marginTop:12,display:"grid",gap:12}}>
+              <div><div style={{fontSize:12,opacity:.7}}>Mode</div>{["Practice","Timed"].map(mo=>(<button key={mo} style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:S.mode===mo?"#2563eb":"#fff",color:S.mode===mo?"#fff":"#111",marginRight:8}} onClick={()=>setS({...S,mode:mo,useTimer:mo==="Timed"})}>{mo}</button>))}</div>
+              <div><div style={{fontSize:12,opacity:.7}}>Operations</div>{["+","-","×","÷"].map(op=>(<button key={op} style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:S.operations[op]?"#2563eb":"#fff",color:S.operations[op]?"#fff":"#111",marginRight:8}} onClick={()=>setS({...S,operations:{...S.operations,[op]:!S.operations[op]}})}>{op}</button>))}</div>
+              <div><div style={{fontSize:12,opacity:.7}}>Number range (1 to)</div><input type="range" min={5} max={20} value={S.maxNumber} onChange={e=>setS({...S,maxNumber:Number(e.target.value)})}/><div style={{fontWeight:700}}>{S.maxNumber}</div><div style={{fontSize:12,opacity:.7}}>Tip: keep at 12</div></div>
+              <div><div style={{fontSize:12,opacity:.7}}>Timer (per question)</div><button style={{padding:"6px 10px",borderRadius:9999,border:"1px solid #ddd",background:S.useTimer?"#2563eb":"#fff",color:S.useTimer?"#fff":"#111",marginRight:8}} onClick={()=>setS({...S,useTimer:!S.useTimer})}>{S.useTimer?"On":"Off"}</button><input type="number" min={5} max={60} value={S.secondsPerQuestion} onChange={e=>setS({...S,secondsPerQuestion:Math.max(5,Math.min(60,Number(e.target.value)||20))})} style={{width:80}}/> s</div>
+              <div><div style={{fontSize:12,opacity:.7}}>Questions per session</div><input type="number" min={5} max={30} value={S.questionsPerSession} onChange={e=>setS({...S,questionsPerSession:Math.max(5,Math.min(30,Number(e.target.value)||10))})} style={{width:80}}/></div>
+              <div><div style={{fontSize:12,opacity:.7}}>Focus × table</div><select value={S.focusTable} onChange={e=>setS({...S,focusTable:e.target.value})}><option value="All">All</option>{Array.from({length:11},(_,i)=>(i+2).toString()).map(n=>(<option key={n} value={n}>Table of {n}</option>))}</select><div style={{fontSize:12,opacity:.7}}>Only affects ×</div></div>
+            </div>)}
+
+            <div style={{textAlign:"center",fontSize:12,opacity:.7,paddingTop:8}}>Made with love — no data leaves the browser. Animal pals say hi!</div>
+          </div>
+        </div>);
+      }
+
+      const root=ReactDOM.createRoot(document.getElementById("root"));
+      root.render(<App/>);
+    </script>
+  </body>
+</html>
